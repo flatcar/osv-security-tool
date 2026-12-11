@@ -67,3 +67,31 @@ func TestDocumentRejectsEmptyReleaseAndUnknownAdvisories(t *testing.T) {
 		t.Error("unknown advisory: expected an error, got nil")
 	}
 }
+
+func TestSourceKeepsOtherSourcesKeys(t *testing.T) {
+	glsaSource := `{"advisories_loaded":3,"glsa_commit":"abc","name":"glsa","skipped_advisories":[{"id":"202401-01"}],"tool":"gentoo-security-tool 0.1.0"}`
+	var source Source
+	if err := json.Unmarshal([]byte(glsaSource), &source); err != nil {
+		t.Fatal(err)
+	}
+	if source.Name != "glsa" || source.Tool != "gentoo-security-tool 0.1.0" || len(source.Extra) != 3 {
+		t.Fatalf("decoded %+v", source)
+	}
+	encoded, err := json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != glsaSource {
+		t.Errorf("round trip changed the source:\n got %s\nwant %s", encoded, glsaSource)
+	}
+}
+
+func TestSourceWithoutExtraKeepsFieldOrder(t *testing.T) {
+	encoded, err := json.Marshal(Source{Name: "osv", Tool: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"name":"osv","tool":"t"}`; string(encoded) != want {
+		t.Errorf("got %s, want %s", encoded, want)
+	}
+}

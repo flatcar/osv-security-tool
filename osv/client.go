@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strings"
@@ -48,7 +49,9 @@ type Client struct {
 // Query returns the records of the vulnerabilities affecting each package,
 // sorted by ID. Packages without vulnerabilities are not in the result.
 func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvschema.Vulnerability, error) {
-	idsByPackage, err := c.queryIDs(ctx, unique(pkgs))
+	pkgs = unique(pkgs)
+	slog.Info("querying OSV.dev", "packages", len(pkgs))
+	idsByPackage, err := c.queryIDs(ctx, pkgs)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +60,9 @@ func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvs
 	for _, ids := range idsByPackage {
 		allIDs = append(allIDs, ids...)
 	}
-	records, err := c.fetchVulnerabilities(ctx, unique(allIDs), false)
+	allIDs = unique(allIDs)
+	slog.Info("fetching OSV records", "affected_packages", len(idsByPackage), "records", len(allIDs))
+	records, err := c.fetchVulnerabilities(ctx, allIDs, false)
 	if err != nil {
 		return nil, err
 	}

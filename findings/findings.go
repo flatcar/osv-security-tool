@@ -1,7 +1,7 @@
 // Package findings holds what a vulnerability source found for one SBOM:
 // the matched advisories in OSV schema, plus a match envelope per installed
 // package and advisory. It is the same document gentoo-security-tool writes
-// for GLSAs and Bugzilla.
+// for GLSAs and Bugzilla, so it can read theirs too.
 //
 // The format is provisional until the shared findings schema exists in
 // flatcar/security-schemas.
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/flatcar/osv-security-tool/sbom"
@@ -66,6 +67,46 @@ type Source struct {
 	Tool string `json:"tool"`
 	// SkippedPackages are the packages the source could not check.
 	SkippedPackages []sbom.SkippedPackage `json:"skipped_packages,omitempty"`
+	// Extra holds the keys other sources add, such as the GLSA source's
+	// skipped_advisories, so their documents decode and encode losslessly.
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// sourceFields is Source without its JSON methods.
+type sourceFields Source
+
+// MarshalJSON writes Extra's keys next to the known fields. Known fields
+// win over Extra keys of the same name.
+func (s Source) MarshalJSON() ([]byte, error) {
+	known, err := json.Marshal(sourceFields(s))
+	if err != nil || len(s.Extra) == 0 {
+		return known, err
+	}
+	merged := maps.Clone(s.Extra)
+	if err := json.Unmarshal(known, &merged); err != nil {
+		return nil, err
+	}
+	return json.Marshal(merged)
+}
+
+// UnmarshalJSON reads the known fields and keeps every other key in Extra.
+func (s *Source) UnmarshalJSON(data []byte) error {
+	var known sourceFields
+	if err := json.Unmarshal(data, &known); err != nil {
+		return err
+	}
+	var extra map[string]json.RawMessage
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return err
+	}
+	for _, key := range []string{"name", "tool", "skipped_packages"} {
+		delete(extra, key)
+	}
+	*s = Source(known)
+	if len(extra) > 0 {
+		s.Extra = extra
+	}
+	return nil
 }
 
 // Document is the findings document.
