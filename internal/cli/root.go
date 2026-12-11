@@ -1,27 +1,28 @@
-// Package cli implements the osv-security-tool commands.
+// Package cli implements the osv-security-tool commands on top of the
+// sbom, osv and findings packages.
 package cli
 
 import (
-	"fmt"
 	"log/slog"
+	"runtime/debug"
 
 	"github.com/spf13/cobra"
-
-	"github.com/flatcar/osv-security-tool/internal/greeting"
 )
 
 // Version is set at build time via -ldflags.
 var Version = "dev"
 
-// NewRootCmd builds the osv-security-tool command.
+// NewRootCmd builds the osv-security-tool command and its subcommands.
 func NewRootCmd() *cobra.Command {
-	var name string
 	var verbose bool
 
 	cmd := &cobra.Command{
-		Use:     "osv-security-tool",
-		Short:   "Match Flatcar SBOM Go modules and Rust crates against OSV.dev",
-		Version: Version,
+		Use:   "osv-security-tool",
+		Short: "Match Flatcar SBOM Go modules and Rust crates against OSV.dev",
+		Long: `osv-security-tool matches the Go modules and Rust crates compiled into a
+Flatcar release, as listed in its SPDX JSON SBOM, against OSV.dev, and writes
+the vulnerabilities found as a findings document.`,
+		Version: version(),
 		Args:    cobra.NoArgs,
 		// main.go prints the error itself.
 		SilenceErrors: true,
@@ -32,13 +33,21 @@ func NewRootCmd() *cobra.Command {
 				slog.SetLogLoggerLevel(slog.LevelWarn)
 			}
 		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), greeting.For(name))
-			return err
-		},
 	}
 
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "also log informational messages (default: warnings and errors only)")
-	cmd.Flags().StringVar(&name, "name", "World", "who to greet")
+	cmd.AddCommand(newMatchCmd())
 	return cmd
+}
+
+// version is the -ldflags version, or else the module version "go install"
+// records, so installed binaries name their release in findings too.
+func version() string {
+	if Version != "dev" {
+		return Version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return Version
 }

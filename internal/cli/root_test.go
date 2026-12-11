@@ -2,39 +2,107 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/flatcar/osv-security-tool/findings"
 )
 
-func TestRootCmdPrintsGreeting(t *testing.T) {
-	tests := []struct {
-		args []string
-		want string
-	}{
-		{args: nil, want: "Hello, World!\n"},
-		{args: []string{"--name", "Gopher"}, want: "Hello, Gopher!\n"},
-	}
-	for _, tt := range tests {
-		cmd := NewRootCmd()
-		var out bytes.Buffer
-		cmd.SetOut(&out)
-		cmd.SetArgs(tt.args)
+const testSBOM = `{"spdxVersion": "SPDX-2.3", "name": "stable-4593.2.4", "packages": [
+	{"SPDXID": "SPDXRef-mod", "name": "mod", "versionInfo": "v1.0.0",
+	 "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:golang/example.com/mod@v1.0.0"}]}
+]}`
 
-		if err := cmd.Execute(); err != nil {
-			t.Fatalf("Execute(%v): %v", tt.args, err)
+func execute(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	cmd := NewRootCmd()
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs(args)
+	err = cmd.Execute()
+	return out.String(), errOut.String(), err
+}
+
+func fakeOSV(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/querybatch" {
+			_, _ = w.Write([]byte(`{"results": [{"vulns": [{"id": "GO-1"}]}]}`))
+			return
 		}
-		if got := out.String(); got != tt.want {
-			t.Errorf("Execute(%v) printed %q, want %q", tt.args, got, tt.want)
-		}
+		_, _ = w.Write([]byte(`{"id": "GO-1", "aliases": ["CVE-2026-1"]}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func writeSBOM(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sbom.json")
+	if err := os.WriteFile(path, []byte(testSBOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestMatchWritesFindings(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "findings.json")
+	stdout, stderr, err := execute(t, "match", "--sbom", writeSBOM(t), "--osv-base-url", fakeOSV(t), "-o", output)
+	if err != nil {
+		t.Fatalf("match: %v", err)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want nothing when writing to a file", stdout)
+	}
+	if !strings.Contains(stderr, "1 advisories matched in stable-4593.2.4") {
+		t.Errorf("summary = %q", stderr)
+	}
+
+	raw, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document findings.Document
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatalf("findings are not JSON: %v", err)
+	}
+	if len(document.Matches) != 1 || document.Matches[0].Release != "stable-4593.2.4" || document.Matches[0].AdvisoryID != "GO-1" {
+		t.Errorf("matches = %+v, want GO-1 in the SBOM's release", document.Matches)
+	}
+	if !strings.HasPrefix(document.Source.Tool, "osv-security-tool ") {
+		t.Errorf("source.tool = %q, want the tool and its version", document.Source.Tool)
 	}
 }
 
-func TestRootCmdRejectsPositionalArgs(t *testing.T) {
-	cmd := NewRootCmd()
-	cmd.SetOut(&bytes.Buffer{})
-	cmd.SetErr(&bytes.Buffer{})
-	cmd.SetArgs([]string{"unexpected"})
+func TestMatchWritesToStdoutWithRelease(t *testing.T) {
+	stdout, _, err := execute(t, "match", "--sbom", writeSBOM(t), "--osv-base-url", fakeOSV(t), "--release", "4593.2.4")
+	if err != nil {
+		t.Fatalf("match: %v", err)
+	}
+	if !strings.Contains(stdout, `"release": "4593.2.4"`) {
+		t.Errorf("stdout = %s, want the findings for release 4593.2.4", stdout)
+	}
+}
 
-	if err := cmd.Execute(); err == nil {
-		t.Fatal("Execute succeeded with a positional argument, want error")
+func TestMatchRejectsBadOptions(t *testing.T) {
+	sbomPath := writeSBOM(t)
+	for name, args := range map[string][]string{
+		"no sbom":      {"match"},
+		"zero timeout": {"match", "--sbom", sbomPath, "--osv-timeout", "0s"},
+		"empty url":    {"match", "--sbom", sbomPath, "--osv-base-url", ""},
+		"positional":   {"match", "--sbom", sbomPath, "extra"},
+		"missing sbom": {"match", "--sbom", filepath.Join(t.TempDir(), "missing.json")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := execute(t, args...); err == nil {
+				t.Error("expected an error, got nil")
+			}
+		})
 	}
 }
