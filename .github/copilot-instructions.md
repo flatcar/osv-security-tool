@@ -18,7 +18,9 @@ what they don't say.
   byte-identical output, so sort everything and never write the run time.
 - Advisories are the OSV records as OSV.dev returns them. Alias and CVE
   grouping belongs to consumers.
-- The version comes from the git tag via ldflags; never hardcode it.
+- The version comes from the git tag via ldflags; never hardcode it. A
+  breaking change from `v1` on also bumps the module path to `/vN` (see
+  CONTRIBUTING.md, Major versions).
 
 ## Checks
 

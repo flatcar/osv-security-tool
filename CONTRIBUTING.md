@@ -74,3 +74,11 @@ If `goreleaser` fails after the tag exists, rerun it for that tag with the workf
 Every PR merged to `main` with a releasable `feat:`/`fix:`/etc. title is therefore released
 on its own, straight away. Changes with non-releasing types (`docs:`, `chore:`, `ci:`, ...)
 wait for the next releasable one.
+
+### Major versions
+
+The packages here are a Go library as well as a CLI, and Go only accepts a `v2` or later tag
+when the module path ends in the matching `/vN`. Releases started from a `v0.1.0` tag and stay
+on `v0` while the findings format is provisional; a breaking change there releases `v1.0.0`.
+From `v1` on, a PR with a breaking change must also change the module path in `go.mod` and
+every import to the next `/vN`, or `go get` and `go install` won't see the release.
