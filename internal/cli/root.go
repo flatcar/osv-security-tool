@@ -5,6 +5,7 @@ package cli
 import (
 	"log/slog"
 	"runtime/debug"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -41,13 +42,14 @@ the vulnerabilities found as a findings document.`,
 }
 
 // version is the -ldflags version, or else the module version "go install"
-// records, so installed binaries name their release in findings too.
+// records, so installed binaries name their release in findings too. Both
+// are given without the tag's "v", as goreleaser does.
 func version() string {
 	if Version != "dev" {
-		return Version
+		return strings.TrimPrefix(Version, "v")
 	}
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		return info.Main.Version
+		return strings.TrimPrefix(info.Main.Version, "v")
 	}
 	return Version
 }

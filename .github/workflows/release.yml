@@ -23,8 +23,6 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.semrel.outputs.tag || inputs.tag }}
     steps:
       # semantic-release pushes the CHANGELOG.md commit and the vX.Y.Z tag to
       # main. If main is branch-protected, BOT_PR_TOKEN must be a PAT
@@ -71,15 +69,3 @@ jobs:
         run: go tool goreleaser release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # Moves the major tag (e.g. v1) to this release after its assets are
-      # uploaded, so workflows can pin the action to a major version. Not run
-      # for rebuilds of older tags.
-      - name: Update major version tag
-        if: ${{ steps.semrel.outputs.tag }}
-        env:
-          TAG: ${{ steps.semrel.outputs.tag }}
-        run: |
-          git tag -f "${TAG%%.*}" "$TAG"
-          git push -f origin "${TAG%%.*}"
-
