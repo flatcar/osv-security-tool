@@ -106,3 +106,24 @@ func TestMatchRejectsBadOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchRuntimeErrorOmitsUsage(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	stdout, stderr, err := execute(t, "match", "--sbom", missing)
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	if strings.Contains(stdout+stderr, "Usage:") {
+		t.Errorf("runtime error printed usage:\n%s%s", stdout, stderr)
+	}
+}
+
+func TestMatchUsageErrorPrintsUsage(t *testing.T) {
+	stdout, stderr, err := execute(t, "match")
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	if !strings.Contains(stdout+stderr, "Usage:") {
+		t.Errorf("usage error did not print usage:\n%s%s", stdout, stderr)
+	}
+}

@@ -59,6 +59,9 @@ func runMatch(cmd *cobra.Command, opts matchOptions) error {
 	if opts.osvBaseURL == "" {
 		return errors.New("--osv-base-url must not be empty")
 	}
+	// From here on errors come from the SBOM, OSV.dev or the output, not
+	// from how the command was invoked, so the usage text would only bury them.
+	cmd.SilenceUsage = true
 
 	inventory, err := sbom.Load(opts.sbomPath)
 	if err != nil {
