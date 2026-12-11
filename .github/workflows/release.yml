@@ -1,0 +1,85 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  # Rebuilds the artifacts of an existing release, e.g. if goreleaser failed
+  # after semantic-release had already tagged it.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build artifacts for (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: write
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.semrel.outputs.tag || inputs.tag }}
+    steps:
+      # semantic-release pushes the CHANGELOG.md commit and the vX.Y.Z tag to
+      # main. If main is branch-protected, BOT_PR_TOKEN must be a PAT
+      # of a user allowed to bypass the protection. The release commit carries
+      # [skip ci], so its push does not start this workflow again.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.BOT_PR_TOKEN }}
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v7
+        if: ${{ github.event_name == 'push' }}
+        with:
+          node-version: "26"
+
+      - name: Install semantic-release
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          npm install -g \
+            semantic-release@26 \
+            @semantic-release/changelog@7 \
+            @semantic-release/exec@7 \
+            @semantic-release/git@11 \
+            @semantic-release/github@12
+
+      - name: Run semantic-release
+        id: semrel
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.BOT_PR_TOKEN }}
+        run: npx semantic-release
+
+      - uses: actions/setup-go@v7
+        if: ${{ steps.semrel.outputs.tag || inputs.tag }}
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Attaches binaries and packages to the release semantic-release just
+      # created. HEAD is the tagged release commit at this point.
+      - name: Run goreleaser
+        if: ${{ steps.semrel.outputs.tag || inputs.tag }}
+        run: go tool goreleaser release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Moves the major tag (e.g. v1) to this release after its assets are
+      # uploaded, so workflows can pin the action to a major version. Not run
+      # for rebuilds of older tags.
+      - name: Update major version tag
+        if: ${{ steps.semrel.outputs.tag }}
+        env:
+          TAG: ${{ steps.semrel.outputs.tag }}
+        run: |
+          git tag -f "${TAG%%.*}" "$TAG"
+          git push -f origin "${TAG%%.*}"
+

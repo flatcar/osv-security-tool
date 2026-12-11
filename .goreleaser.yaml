@@ -1,0 +1,64 @@
+version: 2
+
+project_name: osv-security-tool
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: osv-security-tool
+    main: ./cmd/osv-security-tool
+    binary: osv-security-tool
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/flatcar/osv-security-tool/internal/cli.Version={{.Version}}
+
+archives:
+  - formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+nfpms:
+  - id: osv-security-tool
+    package_name: osv-security-tool
+    file_name_template: "{{ .ConventionalFileName }}"
+    formats: [deb, rpm, archlinux]
+    homepage: https://github.com/flatcar/osv-security-tool
+    maintainer: Jan Bronicki <jan.bronicki.flatcar@gmail.com>
+    description: Match Flatcar SBOM Go modules and Rust crates against OSV.dev
+    license: Apache-2.0
+    bindir: /usr/bin
+    archlinux:
+      packager: Jan Bronicki <jan.bronicki.flatcar@gmail.com>
+    contents:
+      - src: README.md
+        dst: /usr/share/doc/osv-security-tool/README.md
+      - src: LICENSE
+        dst: /usr/share/doc/osv-security-tool/LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+
+# semantic-release (release.config.js) tags vX.Y.Z and creates the GitHub
+# Release with its notes; goreleaser runs later in the same workflow and only
+# attaches artifacts, so the changelog logic lives in one place.
+release:
+  mode: keep-existing
+  # Lets a manual rebuild (release.yml workflow_dispatch) overwrite assets a
+  # failed earlier attempt already uploaded.
+  replace_existing_artifacts: true
+
+changelog:
+  disable: true

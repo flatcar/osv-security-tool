@@ -1,0 +1,17 @@
+# Binaries
+/bin/
+/dist/
+
+# Test / coverage artifacts
+*.out
+coverage.txt
+coverage.html
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+
+# Local scratch data and helper scripts (never commit)
+/.local/
+/local-scripts/
