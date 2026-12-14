@@ -253,6 +253,44 @@ func TestCacheDoesNotCacheEmptyVulnerabilityID(t *testing.T) {
 	}
 }
 
+func TestCacheAdvisoryValidationErrorIdentifiesEntry(t *testing.T) {
+	var calls atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	if _, err := client.Get(context.Background(), []string{"GO-1"}); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := filepath.Glob(filepath.Join(client.Cache.Dir, "*.json"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("cache entries: %v, %v", paths, err)
+	}
+	raw, err := json.Marshal(cacheEntry{
+		WrittenAt: time.Now(),
+		Value:     json.RawMessage(`{"id":"GO-2"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths[0], raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Get(context.Background(), []string{"GO-1"})
+	if err == nil || !strings.Contains(err.Error(), "cached vulnerability") || !strings.Contains(err.Error(), paths[0]) {
+		t.Fatalf("expected cache-origin error naming %q, got %v", paths[0], err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("validation failure contacted upstream: %d calls", calls.Load())
+	}
+	client.Cache.Refresh = true
+	got, err := client.Get(context.Background(), []string{"GO-1"})
+	if err != nil || got["GO-1"].GetId() != "GO-1" || calls.Load() != 2 {
+		t.Fatalf("refresh recovery: records=%v, err=%v, calls=%d", got, err, calls.Load())
+	}
+}
+
 func TestCacheErrorsAreExplicit(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[{}]}`))

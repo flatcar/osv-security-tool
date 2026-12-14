@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -251,7 +252,7 @@ func (c *Client) fetchVulnerability(ctx context.Context, id string) (*osvschema.
 			return nil, fmt.Errorf("osv: decoding cached vulnerability %q: %w", id, err)
 		}
 		if err := validateRecord(id, record); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("osv: validating cached vulnerability in %q: %w", filepath.Join(c.Cache.Dir, key), err)
 		}
 		return record, nil
 	}
