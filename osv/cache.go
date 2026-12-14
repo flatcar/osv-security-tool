@@ -89,6 +89,17 @@ func (c *Cache) write(key string, value []byte) error {
 	return nil
 }
 
+func (c *Cache) remove(key string) error {
+	if c == nil {
+		return nil
+	}
+	path := filepath.Join(c.Dir, key)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("osv: removing cache %q: %w", path, err)
+	}
+	return nil
+}
+
 func (c *Cache) store(key string, value []byte) error {
 	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
 		return err

@@ -280,6 +280,50 @@ func TestCacheDoesNotCacheMissingAdvisories(t *testing.T) {
 		}
 	}
 }
+func TestCacheRefreshMissingAdvisoryEvictsPreviousRecord(t *testing.T) {
+	var calls atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) > 1 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	got, err := client.Get(context.Background(), []string{"GO-1"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("initial Get: %v, %v", got, err)
+	}
+	for _, refresh := range []bool{true, false} {
+		client.Cache.Refresh = refresh
+		got, err := client.Get(context.Background(), []string{"GO-1"})
+		if err != nil || len(got) != 0 {
+			t.Fatalf("Get with refresh=%t: %v, %v", refresh, got, err)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("upstream calls = %d, want 3", calls.Load())
+	}
+}
+
+func TestCacheMissingAdvisoryReportsEvictionFailure(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour, Refresh: true}
+	path := filepath.Join(client.Cache.Dir, client.cacheKey("advisory", "GO-1"))
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "block-removal"), []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := client.Get(context.Background(), []string{"GO-1"})
+	if err == nil || !strings.Contains(err.Error(), "removing cache") || !strings.Contains(err.Error(), strconv.Quote(path)) {
+		t.Fatalf("expected cache removal error naming %q, got %v", path, err)
+	}
+}
+
 func TestCacheDoesNotCacheEmptyVulnerabilityID(t *testing.T) {
 	var queries atomic.Int32
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

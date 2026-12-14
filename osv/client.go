@@ -255,7 +255,13 @@ func (c *Client) fetchVulnerability(ctx context.Context, id string) (*osvschema.
 	// The ID comes from the server; escaping it keeps it from changing the URL path.
 	record, err := c.api().GetVulnByID(ctx, url.PathEscape(id))
 	if err != nil {
-		return nil, fmt.Errorf("osv: fetching vulnerability %q: %w", id, err)
+		err = fmt.Errorf("osv: fetching vulnerability %q: %w", id, err)
+		if isNotFound(err) {
+			if removeErr := c.Cache.remove(key); removeErr != nil {
+				return nil, removeErr
+			}
+		}
+		return nil, err
 	}
 	if err := validateRecord(id, record); err != nil {
 		return nil, err

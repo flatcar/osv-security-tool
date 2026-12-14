@@ -62,7 +62,8 @@ responses. Omitting `--cache-dir` always queries upstream.
 
 Expired entries require upstream access. Network, cache read/write and corrupt
 entry errors fail the run; stale data is never substituted. Failed requests
-and missing advisory responses are not cached. Delete the cache directory to
+and missing advisory responses are not cached. An upstream advisory 404 removes
+any previous cached record for that requested ID. Delete the cache directory to
 clear it. Cache timestamps never appear in findings, whose format is unchanged.
 
 ## Library
