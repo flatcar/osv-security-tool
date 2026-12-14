@@ -324,6 +324,67 @@ func TestCacheMissingAdvisoryReportsEvictionFailure(t *testing.T) {
 	}
 }
 
+func TestCacheMissingAdvisoryInvalidatesReferencingQueries(t *testing.T) {
+	var corrected atomic.Bool
+	var queries atomic.Int32
+	other := goPackage("example.com/other", "v1.0.0")
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			queries.Add(1)
+			var request queryBatchRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if corrected.Load() && (len(request.Queries) != 1 || request.Queries[0].Package.Name != testPackage.Name) {
+				t.Errorf("recovery must query only the affected package: %+v", request.Queries)
+			}
+			response := queryBatchResponse{}
+			for _, query := range request.Queries {
+				result := queryResult{}
+				if query.Package.Name == other.Name {
+					result.Vulns = []queryVuln{{ID: "GO-other"}}
+				} else if !corrected.Load() {
+					result.Vulns = []queryVuln{{ID: "GO-gone"}}
+				}
+				response.Results = append(response.Results, result)
+			}
+			_ = json.NewEncoder(w).Encode(response)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/v1/vulns/")
+		if id == "GO-gone" && corrected.Load() {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(vulnResponse{ID: id})
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: 3 * time.Hour}
+	if _, err := client.Get(context.Background(), []string{"GO-gone"}); err != nil {
+		t.Fatal(err)
+	}
+	expireCache(t, client.Cache.Dir)
+	packages := []Package{testPackage, other}
+	if _, err := client.Query(context.Background(), packages); err != nil {
+		t.Fatal(err)
+	}
+	client.Cache.MaxAge = time.Hour
+	corrected.Store(true)
+	if _, err := client.Query(context.Background(), packages); err == nil {
+		t.Fatal("expected an explicit error for the missing referenced advisory")
+	}
+	for range 2 {
+		got, err := client.Query(context.Background(), packages)
+		if err != nil || len(got) != 1 || len(got[other]) != 1 || got[other][0].GetId() != "GO-other" {
+			t.Fatalf("recovery query: %v, %v", got, err)
+		}
+	}
+	if queries.Load() != 2 {
+		t.Fatalf("querybatch calls = %d, want initial and recovery", queries.Load())
+	}
+}
+
 func TestCacheDoesNotCacheEmptyVulnerabilityID(t *testing.T) {
 	var queries atomic.Int32
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {

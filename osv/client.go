@@ -72,6 +72,16 @@ func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvs
 	slog.Info("fetching OSV records", "affected_packages", len(idsByPackage), "records", len(allIDs))
 	records, err := c.fetchVulnerabilities(ctx, allIDs, false)
 	if err != nil {
+		var missing *missingAdvisoryError
+		if errors.As(err, &missing) {
+			for pkg, ids := range idsByPackage {
+				if slices.Contains(ids, missing.id) {
+					if removeErr := c.Cache.remove(c.cacheKey("query", pkg)); removeErr != nil {
+						return nil, errors.Join(err, removeErr)
+					}
+				}
+			}
+		}
 		return nil, err
 	}
 
@@ -218,6 +228,9 @@ func (c *Client) fetchVulnerabilities(parent context.Context, ids []string, skip
 				return nil
 			}
 			if err != nil {
+				if isNotFound(err) {
+					return &missingAdvisoryError{id: id, err: err}
+				}
 				return err
 			}
 			mu.Lock()
@@ -277,6 +290,14 @@ func (c *Client) fetchVulnerability(ctx context.Context, id string) (*osvschema.
 	}
 	return record, nil
 }
+
+type missingAdvisoryError struct {
+	id  string
+	err error
+}
+
+func (e *missingAdvisoryError) Error() string { return e.err.Error() }
+func (e *missingAdvisoryError) Unwrap() error { return e.err }
 
 func validateRecord(id string, record *osvschema.Vulnerability) error {
 	if record.GetId() == "" || (record.GetId() != id && !slices.Contains(record.GetAliases(), id)) {
