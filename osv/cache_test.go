@@ -105,6 +105,56 @@ func expireCache(t *testing.T, dir string) {
 	}
 }
 
+func TestCacheMixedQueriesPreserveResultsAndOriginalExpiry(t *testing.T) {
+	freshPackage := goPackage("example.com/new", "v2.0.0")
+	var queries atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			var request queryBatchRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			wantPackage, id := testPackage, "GO-cached"
+			if queries.Add(1) == 2 {
+				wantPackage, id = freshPackage, "GO-new"
+			}
+			if len(request.Queries) != 1 || request.Queries[0].Package.Name != wantPackage.Name {
+				t.Errorf("querybatch = %+v, want only %s", request.Queries, wantPackage.Name)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(queryBatchResponse{Results: []queryResult{{Vulns: []queryVuln{{ID: id}}}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(vulnResponse{ID: strings.TrimPrefix(r.URL.Path, "/v1/vulns/")})
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: 3 * time.Hour}
+	if _, err := client.Query(context.Background(), []Package{testPackage}); err != nil {
+		t.Fatal(err)
+	}
+	expireCache(t, client.Cache.Dir)
+	for _, maxAge := range []time.Duration{3 * time.Hour, time.Hour, time.Hour} {
+		client.Cache.MaxAge = maxAge
+		got, err := client.Query(context.Background(), []Package{testPackage, freshPackage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("mixed query returned %d packages, want 2", len(got))
+		}
+		for pkg, id := range map[Package]string{testPackage: "GO-cached", freshPackage: "GO-new"} {
+			if records := got[pkg]; len(records) != 1 || records[0].GetId() != id {
+				t.Fatalf("query for %+v returned %v, want %s", pkg, records, id)
+			}
+		}
+	}
+	if queries.Load() != 3 {
+		t.Fatalf("querybatch calls = %d, want initial, new package, then expired package", queries.Load())
+	}
+}
+
 func TestCacheSeparatesQueryInputsAndServers(t *testing.T) {
 	dir := t.TempDir()
 	var calls atomic.Int32
