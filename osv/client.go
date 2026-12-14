@@ -7,6 +7,7 @@ package osv
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ossf/osv-schema/bindings/go/osvschema"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/encoding/protojson"
 	"osv.dev/bindings/go/api"
 	"osv.dev/bindings/go/osvdev"
 )
@@ -42,6 +44,8 @@ type Package struct {
 type Client struct {
 	BaseURL              string
 	VulnFetchConcurrency int
+	// Cache is optional; nil preserves fresh network queries.
+	Cache *Cache
 	// config replaces osvdev.DefaultConfig() when set; tests use it to skip retry waits.
 	config *osvdev.ClientConfig
 }
@@ -49,6 +53,9 @@ type Client struct {
 // Query returns the records of the vulnerabilities affecting each package,
 // sorted by ID. Packages without vulnerabilities are not in the result.
 func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvschema.Vulnerability, error) {
+	if err := c.Cache.validate(); err != nil {
+		return nil, err
+	}
 	pkgs = unique(pkgs)
 	slog.Info("querying OSV.dev", "packages", len(pkgs))
 	idsByPackage, err := c.queryIDs(ctx, pkgs)
@@ -86,6 +93,9 @@ func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvs
 // Get fetches the records with the given IDs, keyed by the requested ID.
 // IDs OSV.dev has no record for are left out instead of failing.
 func (c *Client) Get(ctx context.Context, ids []string) (map[string]*osvschema.Vulnerability, error) {
+	if err := c.Cache.validate(); err != nil {
+		return nil, err
+	}
 	return c.fetchVulnerabilities(ctx, unique(ids), true)
 }
 
@@ -99,11 +109,56 @@ func (c *Client) api() *osvdev.OSVClient {
 	return client
 }
 
-// queryIDs returns the vulnerability IDs of each package that has any.
-// osvdev splits the queries into requests of at most 1000 but does not
-// follow page tokens, so the queries whose results continue on another
-// page are re-sent until none do. Results come back in query order.
+// queryIDs caches complete package answers, including empty results.
 func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]string, error) {
+	if c.Cache == nil {
+		return c.queryIDsRemote(ctx, pkgs)
+	}
+	results := map[Package][]string{}
+	var missing []Package
+	for _, pkg := range pkgs {
+		raw, err := c.Cache.read(c.cacheKey("query", pkg))
+		if err != nil {
+			return nil, err
+		}
+		if raw == nil {
+			missing = append(missing, pkg)
+			continue
+		}
+		var resultsForPackage []string
+		if err := json.Unmarshal(raw, &resultsForPackage); err != nil {
+			return nil, fmt.Errorf("osv: decoding cached query for %+v: %w", pkg, err)
+		}
+		if len(resultsForPackage) > 0 {
+			results[pkg] = resultsForPackage
+		}
+	}
+	fetched, err := c.queryIDsRemote(ctx, missing)
+	if err != nil {
+		return nil, err
+	}
+	for _, pkg := range missing {
+		ids := fetched[pkg]
+		if ids == nil {
+			ids = []string{}
+		}
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return nil, fmt.Errorf("osv: encoding cached query: %w", err)
+		}
+		if err := c.Cache.write(c.cacheKey("query", pkg), raw); err != nil {
+			return nil, err
+		}
+		if len(ids) > 0 {
+			results[pkg] = ids
+		}
+	}
+	return results, nil
+}
+
+// osvdev splits queries into batches but does not follow page tokens.
+// Only packages with more pages are re-sent, in query order.
+func (c *Client) queryIDsRemote(ctx context.Context, pkgs []Package) (map[Package][]string, error) {
 	var pending []*api.Query
 	for _, pkg := range pkgs {
 		pending = append(pending, &api.Query{
@@ -182,15 +237,46 @@ func (c *Client) fetchVulnerabilities(parent context.Context, ids []string, skip
 }
 
 func (c *Client) fetchVulnerability(ctx context.Context, id string) (*osvschema.Vulnerability, error) {
+	key := c.cacheKey("advisory", id)
+	raw, err := c.Cache.read(key)
+	if err != nil {
+		return nil, err
+	}
+	if raw != nil {
+		record := &osvschema.Vulnerability{}
+		if err := protojson.Unmarshal(raw, record); err != nil {
+			return nil, fmt.Errorf("osv: decoding cached vulnerability %q: %w", id, err)
+		}
+		if err := validateRecord(id, record); err != nil {
+			return nil, err
+		}
+		return record, nil
+	}
 	// The ID comes from the server; escaping it keeps it from changing the URL path.
 	record, err := c.api().GetVulnByID(ctx, url.PathEscape(id))
 	if err != nil {
 		return nil, fmt.Errorf("osv: fetching vulnerability %q: %w", id, err)
 	}
-	if record.GetId() == "" || (record.GetId() != id && !slices.Contains(record.GetAliases(), id)) {
-		return nil, fmt.Errorf("osv: fetching vulnerability %q: response is for %q", id, record.GetId())
+	if err := validateRecord(id, record); err != nil {
+		return nil, err
+	}
+	if c.Cache != nil {
+		raw, err := protojson.Marshal(record)
+		if err != nil {
+			return nil, fmt.Errorf("osv: encoding cached vulnerability %q: %w", id, err)
+		}
+		if err := c.Cache.write(key, raw); err != nil {
+			return nil, err
+		}
 	}
 	return record, nil
+}
+
+func validateRecord(id string, record *osvschema.Vulnerability) error {
+	if record.GetId() == "" || (record.GetId() != id && !slices.Contains(record.GetAliases(), id)) {
+		return fmt.Errorf("osv: fetching vulnerability %q: response is for %q", id, record.GetId())
+	}
+	return nil
 }
 
 // isNotFound reports a 404 answer, which osvdev only reports as error

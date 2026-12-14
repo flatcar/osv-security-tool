@@ -1,0 +1,260 @@
+package osv
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestCacheReusesPackageQueriesAndAdvisories(t *testing.T) {
+	var queries, gets atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			queries.Add(1)
+			_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-1"}]},{"vulns":[]}]}`))
+			return
+		}
+		gets.Add(1)
+		_, _ = w.Write([]byte(`{"id":"GO-1","summary":"full record","aliases":["CVE-1"],"affected":[{"package":{"ecosystem":"Go","name":"example.com/mod"},"versions":["v1.0.0"]}]}`))
+	})
+	dir := t.TempDir()
+	client.Cache = &Cache{Dir: dir, MaxAge: time.Hour}
+	safe := goPackage("example.com/safe", "v2.0.0")
+	for range 2 {
+		got, err := client.Query(context.Background(), []Package{testPackage, safe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[testPackage][0].GetSummary() != "full record" {
+			t.Fatalf("unexpected findings: %v", got)
+		}
+		// A new client must reuse the disk entries, not process-local state.
+		client = &Client{BaseURL: client.BaseURL, Cache: &Cache{Dir: dir, MaxAge: time.Hour}}
+	}
+	got, err := client.Get(context.Background(), []string{"GO-1"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("cached Get: %v, %v", got, err)
+	}
+	if queries.Load() != 1 || gets.Load() != 1 {
+		t.Fatalf("upstream calls: query=%d get=%d", queries.Load(), gets.Load())
+	}
+}
+
+func TestCacheExpiryAndRefresh(t *testing.T) {
+	var queries, gets atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			queries.Add(1)
+			_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-1"}]}]}`))
+			return
+		}
+		gets.Add(1)
+		_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	query := func() {
+		t.Helper()
+		if _, err := client.Query(context.Background(), []Package{testPackage}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	query()
+	expireCache(t, client.Cache.Dir)
+	query()
+	client.Cache.Refresh = true
+	query()
+	client.Cache.Refresh = false
+	query()
+	client.Cache = nil
+	query()
+	if queries.Load() != 4 || gets.Load() != 4 {
+		t.Fatalf("upstream calls: query=%d get=%d, want 4 each", queries.Load(), gets.Load())
+	}
+}
+
+func expireCache(t *testing.T, dir string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var entry cacheEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			t.Fatal(err)
+		}
+		entry.WrittenAt = time.Now().Add(-2 * time.Hour)
+		raw, err = json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCacheSeparatesQueryInputsAndServers(t *testing.T) {
+	dir := t.TempDir()
+	var calls atomic.Int32
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"results":[{}]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+		}
+	}
+	first, second := newTestClient(t, handler), newTestClient(t, handler)
+	for _, client := range []*Client{first, second} {
+		client.Cache = &Cache{Dir: dir, MaxAge: time.Hour}
+		for _, pkg := range []Package{
+			testPackage, testPackage,
+			goPackage(testPackage.Name, "v2.0.0"),
+			goPackage("other", testPackage.Version),
+			{Ecosystem: "crates.io", Name: testPackage.Name, Version: testPackage.Version},
+		} {
+			got, err := client.Query(context.Background(), []Package{pkg})
+			if err != nil || len(got) != 0 {
+				t.Fatalf("empty query: %v, %v", got, err)
+			}
+		}
+		if _, err := client.Get(context.Background(), []string{"GO-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls.Load() != 10 {
+		t.Fatalf("upstream calls=%d, want 10", calls.Load())
+	}
+}
+
+func TestCacheDoesNotHideOrCacheFailures(t *testing.T) {
+	for _, operation := range []string{"query", "get"} {
+		t.Run(operation, func(t *testing.T) {
+			var fail atomic.Bool
+			var calls atomic.Int32
+			client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				if fail.Load() {
+					http.Error(w, "unavailable", http.StatusBadRequest)
+					return
+				}
+				if operation == "query" {
+					_, _ = w.Write([]byte(`{"results":[{}]}`))
+				} else {
+					_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+				}
+			})
+			client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+			run := func() error {
+				if operation == "query" {
+					_, err := client.Query(context.Background(), []Package{testPackage})
+					return err
+				}
+				_, err := client.Get(context.Background(), []string{"GO-1"})
+				return err
+			}
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			expireCache(t, client.Cache.Dir)
+			fail.Store(true)
+			for range 2 {
+				if err := run(); err == nil {
+					t.Fatal("expected upstream error, not stale cache")
+				}
+			}
+			fail.Store(false)
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			if calls.Load() != 4 {
+				t.Fatalf("calls=%d, want 4", calls.Load())
+			}
+		})
+	}
+}
+
+func TestCacheRefreshFailureDoesNotReturnStaleAdvisory(t *testing.T) {
+	var fail atomic.Bool
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			http.Error(w, "unavailable", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	if _, err := client.Get(context.Background(), []string{"GO-1"}); err != nil {
+		t.Fatal(err)
+	}
+	fail.Store(true)
+	client.Cache.Refresh = true
+	if _, err := client.Get(context.Background(), []string{"GO-1"}); err == nil {
+		t.Fatal("refresh must report upstream failure, not return cached data")
+	}
+}
+
+func TestCacheDoesNotCacheMissingAdvisories(t *testing.T) {
+	var calls atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	for i := range 2 {
+		got, err := client.Get(context.Background(), []string{"GO-1"})
+		if err != nil || len(got) != i {
+			t.Fatalf("Get %d: %v, %v", i, got, err)
+		}
+	}
+}
+func TestCacheErrorsAreExplicit(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{}]}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	if _, err := client.Query(context.Background(), []Package{testPackage}); err != nil {
+		t.Fatal(err)
+	}
+	paths, _ := filepath.Glob(filepath.Join(client.Cache.Dir, "*.json"))
+	if len(paths) != 1 {
+		t.Fatalf("cache files: %v", paths)
+	}
+	if err := os.WriteFile(paths[0], []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Query(context.Background(), []Package{testPackage}); err == nil || !strings.Contains(err.Error(), "cache") {
+		t.Fatalf("expected corrupt cache error, got %v", err)
+	}
+	client.Cache.Refresh = true
+	if _, err := client.Query(context.Background(), []Package{testPackage}); err != nil {
+		t.Fatalf("refresh should repair corrupt entry: %v", err)
+	}
+	client.Cache.Dir = paths[0]
+	if _, err := client.Query(context.Background(), []Package{testPackage}); err == nil || !strings.Contains(err.Error(), "writing cache") {
+		t.Fatalf("expected cache write error, got %v", err)
+	}
+	for _, cache := range []*Cache{{Dir: t.TempDir()}, {MaxAge: time.Hour}} {
+		client.Cache = cache
+		if _, err := client.Query(context.Background(), nil); err == nil {
+			t.Fatal("expected invalid cache configuration error")
+		}
+		if _, err := client.Get(context.Background(), nil); err == nil {
+			t.Fatal("expected invalid cache configuration error")
+		}
+	}
+}
