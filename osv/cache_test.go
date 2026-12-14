@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -278,7 +279,7 @@ func TestCacheAdvisoryValidationErrorIdentifiesEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = client.Get(context.Background(), []string{"GO-1"})
-	if err == nil || !strings.Contains(err.Error(), "cached vulnerability") || !strings.Contains(err.Error(), paths[0]) {
+	if err == nil || !strings.Contains(err.Error(), "cached vulnerability") || !strings.Contains(err.Error(), strconv.Quote(paths[0])) {
 		t.Fatalf("expected cache-origin error naming %q, got %v", paths[0], err)
 	}
 	if calls.Load() != 1 {
