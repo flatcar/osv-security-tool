@@ -53,7 +53,9 @@ document name. Run `osv-security-tool match --help` for all options.
 
 Opt into persistent local caching with `--cache-dir ~/.cache/osv-security-tool`.
 Successful package queries (including empty results) and advisory GETs are
-reused for `--cache-ttl` (default `24h`). Keys include the OSV server and
+reused for `--cache-ttl` (default `24h`). New package-query entries are saved
+only after all referenced advisories are fetched and validated.
+Keys include the OSV server and
 the package ecosystem, name and version, or the requested advisory ID.
 `--refresh` requires a cache directory, bypasses reads and replaces successful
 responses. Omitting `--cache-dir` always queries upstream.

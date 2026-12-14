@@ -36,6 +36,23 @@ func (c *Client) cacheKey(kind string, input any) string {
 	return fmt.Sprintf("%x.json", sha256.Sum256(encoded))
 }
 
+func (c *Client) cacheQueryIDs(pkgs []Package, idsByPackage map[Package][]string) error {
+	for _, pkg := range pkgs {
+		ids := idsByPackage[pkg]
+		if ids == nil {
+			ids = []string{}
+		}
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return fmt.Errorf("osv: encoding cached query: %w", err)
+		}
+		if err := c.Cache.write(c.cacheKey("query", pkg), raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Cache) read(key string) ([]byte, error) {
 	if c == nil || c.Refresh {
 		return nil, nil

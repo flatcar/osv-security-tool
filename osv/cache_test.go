@@ -254,6 +254,55 @@ func TestCacheDoesNotCacheEmptyVulnerabilityID(t *testing.T) {
 	}
 }
 
+func TestCacheDoesNotPersistQueriesWithInvalidAdvisories(t *testing.T) {
+	for _, response := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "missing", status: http.StatusNotFound},
+		{name: "mismatched", status: http.StatusOK, body: `{"id":"GO-other"}`},
+	} {
+		t.Run(response.name, func(t *testing.T) {
+			var queries atomic.Int32
+			client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/querybatch":
+					if queries.Add(1) == 1 {
+						_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-bad"}]}]}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-1"}]}]}`))
+				case "/v1/vulns/GO-bad":
+					w.WriteHeader(response.status)
+					_, _ = w.Write([]byte(response.body))
+				case "/v1/vulns/GO-1":
+					_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+			if _, err := client.Query(context.Background(), []Package{testPackage}); err == nil {
+				t.Fatal("expected invalid advisory error")
+			}
+			for range 2 {
+				got, err := client.Query(context.Background(), []Package{testPackage})
+				if err != nil {
+					t.Fatalf("query after upstream correction: %v", err)
+				}
+				if records := got[testPackage]; len(records) != 1 || records[0].GetId() != "GO-1" {
+					t.Fatalf("corrected query returned %v, want GO-1", records)
+				}
+			}
+			if queries.Load() != 2 {
+				t.Fatalf("querybatch calls = %d, want 2", queries.Load())
+			}
+		})
+	}
+}
+
 func TestCacheAdvisoryValidationErrorIdentifiesEntry(t *testing.T) {
 	var calls atomic.Int32
 	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {

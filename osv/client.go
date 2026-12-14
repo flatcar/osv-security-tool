@@ -59,7 +59,7 @@ func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvs
 	}
 	pkgs = unique(pkgs)
 	slog.Info("querying OSV.dev", "packages", len(pkgs))
-	idsByPackage, err := c.queryIDs(ctx, pkgs)
+	idsByPackage, cacheMisses, err := c.queryIDs(ctx, pkgs)
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +88,9 @@ func (c *Client) Query(ctx context.Context, pkgs []Package) (map[Package][]*osvs
 		// carries a different ID than the one querybatch returned.
 		slices.SortFunc(result[pkg], func(a, b *osvschema.Vulnerability) int { return strings.Compare(a.GetId(), b.GetId()) })
 	}
+	if err := c.cacheQueryIDs(cacheMisses, idsByPackage); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -110,17 +113,19 @@ func (c *Client) api() *osvdev.OSVClient {
 	return client
 }
 
-// queryIDs caches complete package answers, including empty results.
-func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]string, error) {
+// queryIDs returns cache misses separately so Query persists them only
+// after their advisory records have been fetched and validated.
+func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]string, []Package, error) {
 	if c.Cache == nil {
-		return c.queryIDsRemote(ctx, pkgs)
+		results, err := c.queryIDsRemote(ctx, pkgs)
+		return results, nil, err
 	}
 	results := map[Package][]string{}
 	var missing []Package
 	for _, pkg := range pkgs {
 		raw, err := c.Cache.read(c.cacheKey("query", pkg))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if raw == nil {
 			missing = append(missing, pkg)
@@ -128,7 +133,7 @@ func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]st
 		}
 		var resultsForPackage []string
 		if err := json.Unmarshal(raw, &resultsForPackage); err != nil {
-			return nil, fmt.Errorf("osv: decoding cached query for %+v: %w", pkg, err)
+			return nil, nil, fmt.Errorf("osv: decoding cached query for %+v: %w", pkg, err)
 		}
 		if len(resultsForPackage) > 0 {
 			results[pkg] = resultsForPackage
@@ -136,25 +141,15 @@ func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]st
 	}
 	fetched, err := c.queryIDsRemote(ctx, missing)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, pkg := range missing {
 		ids := fetched[pkg]
-		if ids == nil {
-			ids = []string{}
-		}
-		raw, err := json.Marshal(ids)
-		if err != nil {
-			return nil, fmt.Errorf("osv: encoding cached query: %w", err)
-		}
-		if err := c.Cache.write(c.cacheKey("query", pkg), raw); err != nil {
-			return nil, err
-		}
 		if len(ids) > 0 {
 			results[pkg] = ids
 		}
 	}
-	return results, nil
+	return results, missing, nil
 }
 
 // osvdev splits queries into batches but does not follow page tokens.
