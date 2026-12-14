@@ -185,6 +185,9 @@ func (c *Client) queryIDsRemote(ctx context.Context, pkgs []Package) (map[Packag
 			query := pending[i]
 			pkg := Package{Ecosystem: query.GetPackage().GetEcosystem(), Name: query.GetPackage().GetName(), Version: query.GetVersion()}
 			for _, vuln := range result.GetVulns() {
+				if vuln.GetId() == "" {
+					return nil, fmt.Errorf("osv: querybatch returned an empty vulnerability ID for %+v", pkg)
+				}
 				idsByPackage[pkg] = append(idsByPackage[pkg], vuln.GetId())
 			}
 			if token := result.GetNextPageToken(); token != "" {

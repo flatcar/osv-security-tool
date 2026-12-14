@@ -222,6 +222,37 @@ func TestCacheDoesNotCacheMissingAdvisories(t *testing.T) {
 		}
 	}
 }
+func TestCacheDoesNotCacheEmptyVulnerabilityID(t *testing.T) {
+	var queries atomic.Int32
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if queries.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":""}]}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-1"}]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"GO-1"}`))
+	})
+	client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+	if _, err := client.Query(context.Background(), []Package{testPackage}); err == nil {
+		t.Fatal("expected an error for an empty vulnerability ID")
+	}
+	for range 2 {
+		got, err := client.Query(context.Background(), []Package{testPackage})
+		if err != nil {
+			t.Fatalf("query after upstream correction: %v", err)
+		}
+		if records := got[testPackage]; len(records) != 1 || records[0].GetId() != "GO-1" {
+			t.Fatalf("corrected query returned %v, want GO-1", records)
+		}
+	}
+	if queries.Load() != 2 {
+		t.Fatalf("querybatch calls = %d, want 2", queries.Load())
+	}
+}
+
 func TestCacheErrorsAreExplicit(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"results":[{}]}`))
