@@ -271,7 +271,7 @@ func (c *Client) fetchVulnerability(ctx context.Context, id string) (*osvschema.
 		err = fmt.Errorf("osv: fetching vulnerability %q: %w", id, err)
 		if isNotFound(err) {
 			if removeErr := c.Cache.remove(key); removeErr != nil {
-				return nil, removeErr
+				return nil, errors.Join(err, removeErr)
 			}
 		}
 		return nil, err

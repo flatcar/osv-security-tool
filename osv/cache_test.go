@@ -322,6 +322,9 @@ func TestCacheMissingAdvisoryReportsEvictionFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "removing cache") || !strings.Contains(err.Error(), strconv.Quote(path)) {
 		t.Fatalf("expected cache removal error naming %q, got %v", path, err)
 	}
+	if !strings.Contains(err.Error(), `fetching vulnerability "GO-1"`) || !strings.Contains(err.Error(), "404 Not Found") {
+		t.Fatalf("cache eviction error lost the requested ID or upstream failure: %v", err)
+	}
 }
 
 func TestCacheMissingAdvisoryInvalidatesReferencingQueries(t *testing.T) {
