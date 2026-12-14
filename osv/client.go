@@ -123,7 +123,8 @@ func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]st
 	results := map[Package][]string{}
 	var missing []Package
 	for _, pkg := range pkgs {
-		raw, err := c.Cache.read(c.cacheKey("query", pkg))
+		key := c.cacheKey("query", pkg)
+		raw, err := c.Cache.read(key)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -133,7 +134,7 @@ func (c *Client) queryIDs(ctx context.Context, pkgs []Package) (map[Package][]st
 		}
 		var resultsForPackage []string
 		if err := json.Unmarshal(raw, &resultsForPackage); err != nil {
-			return nil, nil, fmt.Errorf("osv: decoding cached query for %+v: %w", pkg, err)
+			return nil, nil, fmt.Errorf("osv: decoding cached query for %+v in %q: %w", pkg, filepath.Join(c.Cache.Dir, key), err)
 		}
 		if len(resultsForPackage) > 0 {
 			results[pkg] = resultsForPackage
@@ -244,7 +245,7 @@ func (c *Client) fetchVulnerability(ctx context.Context, id string) (*osvschema.
 	if raw != nil {
 		record := &osvschema.Vulnerability{}
 		if err := protojson.Unmarshal(raw, record); err != nil {
-			return nil, fmt.Errorf("osv: decoding cached vulnerability %q: %w", id, err)
+			return nil, fmt.Errorf("osv: decoding cached vulnerability %q in %q: %w", id, filepath.Join(c.Cache.Dir, key), err)
 		}
 		if err := validateRecord(id, record); err != nil {
 			return nil, fmt.Errorf("osv: validating cached vulnerability in %q: %w", filepath.Join(c.Cache.Dir, key), err)

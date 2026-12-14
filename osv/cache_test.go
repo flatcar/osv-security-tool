@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,11 +19,14 @@ func TestCacheReusesPackageQueriesAndAdvisories(t *testing.T) {
 	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			queries.Add(1)
-			_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-1"}]},{"vulns":[]}]}`))
+			_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GHSA-1"}]},{"vulns":[]}]}`))
 			return
 		}
 		gets.Add(1)
-		_, _ = w.Write([]byte(`{"id":"GO-1","summary":"full record","aliases":["CVE-1"],"affected":[{"package":{"ecosystem":"Go","name":"example.com/mod"},"versions":["v1.0.0"]}]}`))
+		if r.URL.Path != "/v1/vulns/GHSA-1" {
+			t.Errorf("unexpected advisory request: %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"id":"GO-1","summary":"full record","aliases":["GHSA-1","CVE-1"],"affected":[{"package":{"ecosystem":"Go","name":"example.com/mod"},"versions":["v1.0.0"]}]}`))
 	})
 	dir := t.TempDir()
 	client.Cache = &Cache{Dir: dir, MaxAge: time.Hour}
@@ -35,10 +39,13 @@ func TestCacheReusesPackageQueriesAndAdvisories(t *testing.T) {
 		if len(got) != 1 || got[testPackage][0].GetSummary() != "full record" {
 			t.Fatalf("unexpected findings: %v", got)
 		}
+		if record := got[testPackage][0]; record.GetId() != "GO-1" || !slices.Contains(record.GetAliases(), "GHSA-1") {
+			t.Fatalf("alias-resolved record not preserved: %v", record)
+		}
 		// A new client must reuse the disk entries, not process-local state.
 		client = &Client{BaseURL: client.BaseURL, Cache: &Cache{Dir: dir, MaxAge: time.Hour}}
 	}
-	got, err := client.Get(context.Background(), []string{"GO-1"})
+	got, err := client.Get(context.Background(), []string{"GHSA-1"})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("cached Get: %v, %v", got, err)
 	}
@@ -388,6 +395,35 @@ func TestCacheAdvisoryValidationErrorIdentifiesEntry(t *testing.T) {
 	got, err := client.Get(context.Background(), []string{"GO-1"})
 	if err != nil || got["GO-1"].GetId() != "GO-1" || calls.Load() != 2 {
 		t.Fatalf("refresh recovery: records=%v, err=%v, calls=%d", got, err, calls.Load())
+	}
+}
+
+func TestCacheDecodeErrorsIdentifyEntry(t *testing.T) {
+	for _, kind := range []string{"query", "advisory"} {
+		t.Run(kind, func(t *testing.T) {
+			client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				t.Error("invalid cached payload must not contact upstream")
+				w.WriteHeader(http.StatusBadRequest)
+			})
+			client.Cache = &Cache{Dir: t.TempDir(), MaxAge: time.Hour}
+			key, value := client.cacheKey("query", testPackage), []byte(`{}`)
+			if kind == "advisory" {
+				key, value = client.cacheKey("advisory", "GO-1"), []byte(`{"id":42}`)
+			}
+			if err := client.Cache.write(key, value); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if kind == "query" {
+				_, err = client.Query(context.Background(), []Package{testPackage})
+			} else {
+				_, err = client.Get(context.Background(), []string{"GO-1"})
+			}
+			path := filepath.Join(client.Cache.Dir, key)
+			if err == nil || !strings.Contains(err.Error(), "decoding cached") || !strings.Contains(err.Error(), strconv.Quote(path)) {
+				t.Fatalf("expected cache decode error naming %q, got %v", path, err)
+			}
+		})
 	}
 }
 
