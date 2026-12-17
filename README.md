@@ -51,6 +51,23 @@ osv-security-tool match --sbom flatcar_production_image_sbom.json --release 4593
 mirror, and `--osv-timeout` bounds the run. The release defaults to the SBOM's
 document name. Run `osv-security-tool match --help` for all options.
 
+Opt into persistent local caching with `--cache-dir ~/.cache/osv-security-tool`.
+Successful package queries (including empty results) and advisory GETs are
+reused for `--cache-ttl` (default `24h`). New package-query entries are saved
+only after all referenced advisories are fetched and validated.
+Keys include the OSV server and
+the package ecosystem, name and version, or the requested advisory ID.
+`--refresh` requires a cache directory, bypasses reads and replaces successful
+responses. Omitting `--cache-dir` always queries upstream.
+
+Expired entries require upstream access. Network, cache read/write and corrupt
+entry errors fail the run; stale data is never substituted. Failed requests
+and missing advisory responses are not cached. An upstream advisory 404 removes
+any previous cached record for that requested ID. A package query that references
+a missing advisory fails and invalidates its referencing package entries, so
+the next call queries upstream again. Delete the cache directory to
+clear it. Cache timestamps never appear in findings, whose format is unchanged.
+
 ## Library
 
 The command line is a thin front end over three packages, which other Go
@@ -62,6 +79,11 @@ found, err := osv.Match(ctx, &osv.Client{}, inventory)
 found.Source.Tool = "my-tool 1.0.0"
 document, err := found.Document("4593.2.4")
 ```
+
+Library callers opt in by setting `Client.Cache` to
+`&osv.Cache{Dir: cacheDir, MaxAge: 24 * time.Hour}`. A positive `MaxAge`
+and nonempty directory are required. Set `Refresh: true` for fresh responses
+while updating the cache; a nil `Cache` disables all cache reads and writes.
 
 `sbom` reads the golang and cargo packages of an SPDX JSON SBOM, `osv` queries
 OSV.dev (`Client.Query` per package version, `Client.Get` per advisory ID) and

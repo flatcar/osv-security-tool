@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/flatcar/osv-security-tool/findings"
@@ -93,17 +94,45 @@ func TestMatchWritesToStdoutWithRelease(t *testing.T) {
 func TestMatchRejectsBadOptions(t *testing.T) {
 	sbomPath := writeSBOM(t)
 	for name, args := range map[string][]string{
-		"no sbom":      {"match"},
-		"zero timeout": {"match", "--sbom", sbomPath, "--osv-timeout", "0s"},
-		"empty url":    {"match", "--sbom", sbomPath, "--osv-base-url", ""},
-		"positional":   {"match", "--sbom", sbomPath, "extra"},
-		"missing sbom": {"match", "--sbom", filepath.Join(t.TempDir(), "missing.json")},
+		"no sbom":               {"match"},
+		"zero timeout":          {"match", "--sbom", sbomPath, "--osv-timeout", "0s"},
+		"empty url":             {"match", "--sbom", sbomPath, "--osv-base-url", ""},
+		"zero cache ttl":        {"match", "--sbom", sbomPath, "--cache-ttl", "0s"},
+		"refresh without cache": {"match", "--sbom", sbomPath, "--refresh"},
+		"positional":            {"match", "--sbom", sbomPath, "extra"},
+		"missing sbom":          {"match", "--sbom", filepath.Join(t.TempDir(), "missing.json")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := execute(t, args...); err == nil {
 				t.Error("expected an error, got nil")
 			}
 		})
+	}
+}
+
+func TestMatchCachePreservesOutputAndRefreshes(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"results":[{"vulns":[{"id":"GO-1"}]}]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"id":"GO-1","summary":"an advisory"}`))
+		}
+	}))
+	defer srv.Close()
+	args := []string{"match", "--sbom", writeSBOM(t), "--osv-base-url", srv.URL, "--cache-dir", t.TempDir(), "--cache-ttl", "1h"}
+	first, _, err := execute(t, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := execute(t, args...)
+	if err != nil || first != second || calls.Load() != 2 {
+		t.Fatalf("cached match changed output or called upstream: err=%v, calls=%d", err, calls.Load())
+	}
+	fresh, _, err := execute(t, append(args, "--refresh")...)
+	if err != nil || fresh != first || calls.Load() != 4 {
+		t.Fatalf("refresh: err=%v, calls=%d", err, calls.Load())
 	}
 }
 

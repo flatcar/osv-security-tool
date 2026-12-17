@@ -25,6 +25,9 @@ type matchOptions struct {
 	output     string
 	osvBaseURL string
 	osvTimeout time.Duration
+	cacheDir   string
+	cacheTTL   time.Duration
+	refresh    bool
 }
 
 func newMatchCmd() *cobra.Command {
@@ -48,6 +51,9 @@ Packages OSV.dev can't be queried about, such as Go modules built as
 	flags.StringVarP(&opts.output, "output", "o", "-", `findings file, "-" for stdout`)
 	flags.StringVar(&opts.osvBaseURL, "osv-base-url", osv.DefaultBaseURL, "OSV.dev API base URL (override for testing or a private mirror)")
 	flags.DurationVar(&opts.osvTimeout, "osv-timeout", defaultOSVTimeout, "maximum time to allow OSV.dev queries to run")
+	flags.StringVar(&opts.cacheDir, "cache-dir", "", "persistent OSV cache directory (default: disabled, always query upstream)")
+	flags.DurationVar(&opts.cacheTTL, "cache-ttl", 24*time.Hour, "maximum age of cached OSV responses")
+	flags.BoolVar(&opts.refresh, "refresh", false, "bypass cache reads and replace entries with fresh OSV responses (requires --cache-dir)")
 	_ = cmd.MarkFlagRequired("sbom")
 	return cmd
 }
@@ -58,6 +64,12 @@ func runMatch(cmd *cobra.Command, opts matchOptions) error {
 	}
 	if opts.osvBaseURL == "" {
 		return errors.New("--osv-base-url must not be empty")
+	}
+	if opts.cacheTTL <= 0 {
+		return errors.New("--cache-ttl must be positive")
+	}
+	if opts.refresh && opts.cacheDir == "" {
+		return errors.New("--refresh requires --cache-dir")
 	}
 	// From here on errors come from the SBOM, OSV.dev or the output, not
 	// from how the command was invoked, so the usage text would only bury them.
@@ -77,7 +89,11 @@ func runMatch(cmd *cobra.Command, opts matchOptions) error {
 
 	ctx, cancel := context.WithTimeout(cmd.Context(), opts.osvTimeout)
 	defer cancel()
-	found, err := osv.Match(ctx, &osv.Client{BaseURL: opts.osvBaseURL}, inventory)
+	client := &osv.Client{BaseURL: opts.osvBaseURL}
+	if opts.cacheDir != "" {
+		client.Cache = &osv.Cache{Dir: opts.cacheDir, MaxAge: opts.cacheTTL, Refresh: opts.refresh}
+	}
+	found, err := osv.Match(ctx, client, inventory)
 	if err != nil {
 		return fmt.Errorf("matching against OSV.dev: %w", err)
 	}
